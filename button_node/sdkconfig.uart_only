@@ -1,0 +1,19 @@
+# Диагностика кнопки без радио: только лог нажатия в UART/USB (UART0 + USB-Serial/JTAG).
+# Wi-Fi/ESP-NOW не поднимаются, пакет никуда не отправляется - проверяем сам факт
+# нажатия, питание и вывод в USB.
+#   idf.py -B build_uart_only -D SDKCONFIG="build_uart_only/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.uart_only" build
+CONFIG_BUTTON_NODE_UART_ONLY=y
+# Не уходить в deep sleep: порт USB-Serial/JTAG держится постоянно,
+# каждое нажатие печатается строкой UART_PRESS без гонки с переподключением.
+CONFIG_BUTTON_NODE_UART_ONLY_KEEP_AWAKE=y
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y
+
+# Ждать хост USB до 8 с и держать бодрствование 3 с после строки UART_PRESS
+# (используется только если KEEP_AWAKE выключен).
+CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=8000
+CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=3000
+
+# Watchdog больше суммы ожидания и удержания (8 + 3 с + запас);
+# в режиме KEEP_AWAKE watchdog не взводится вообще.
+CONFIG_BUTTON_NODE_AWAKE_WATCHDOG_MS=15000

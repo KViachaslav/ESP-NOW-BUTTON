@@ -1,0 +1,14 @@
+# Диагностика тракта «кнопка -> ESP-NOW -> Receiver» без deep sleep.
+# Узел остаётся бодрым: Wi-Fi/ESP-NOW подняты постоянно, watchdog не взводится,
+# каждое нажатие отправляется на Receiver (MAC и канал - из sdkconfig.defaults)
+# и печатается в UART0 + USB-Serial/JTAG строкой ESP_NOW_PRESS.
+#   idf.py -B build_nosleep -D SDKCONFIG="build_nosleep/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.nosleep" build
+# Прошивать только в тестовую плату: питание расходуется постоянно.
+CONFIG_BUTTON_NODE_NO_SLEEP=y
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y
+
+# Ожидание хоста USB и удержание бодрствования не нужны: порт не пропадает,
+# watchdog в этом режиме не взводится вообще.
+CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=0
+CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=0

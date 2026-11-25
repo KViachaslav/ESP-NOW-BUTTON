@@ -1,0 +1,58 @@
+menu "Button Receiver (ESP32-S3)"
+
+    config RECEIVER_ENABLE_HID
+        bool "USB HID keyboard output (TinyUSB)"
+        default y
+        help
+            При выключении: TinyUSB не устанавливается, нажатия только пишутся в лог
+            ("button ... -> key 'q'"), а символы на ПК не печатаются.
+            Это диагностическая сборка: USB (GPIO19/20) освобождается для консоли
+            USB-Serial/JTAG, поэтому логи и команды (LIST/STATUS/RESET/HELP) видны
+            по тому же USB-кабелю, без отдельного USB-UART адаптера.
+            Готовый набор настроек - sdkconfig.serial (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y).
+            Для рабочего устройства опцию нужно вернуть в y.
+
+    config RECEIVER_WIFI_CHANNEL
+        int "Wi-Fi channel (1-13)"
+        range 1 13
+        default 6
+        help
+            Канал ESP-NOW. Обязан совпадать с BUTTON_NODE_WIFI_CHANNEL у кнопок.
+
+    config RECEIVER_DEDUP_WINDOW_MS
+        int "Duplicate suppression window (ms)"
+        range 50 1000
+        default 200
+        help
+            Пакет с тем же device_id и тем же seq, пришедший в этом окне
+            после предыдущего, считается повтором и игнорируется.
+
+    config RECEIVER_HID_PRESS_MS
+        int "HID key hold time (ms)"
+        range 5 50
+        default 15
+        help
+            Сколько миллисекунд клавиша удерживается нажатой перед отпусканием.
+
+    config RECEIVER_ENABLE_LOGS
+        bool "Enable UART logs"
+        default y
+        help
+            UART0 (GPIO43 - TX, GPIO44 - RX), 115200 8N1.
+            Через этот же UART принимается команда RESET.
+
+    config RECEIVER_RESERVE_FAULTY_SRAM_PAGE
+        bool "Reserve SRAM page with a defective cell (broken board workaround)"
+        default n
+        help
+            Резервирует 4 КБ DRAM (0x3FCEA000..0x3FCEB000) в обход кучи.
+            Нужно только для конкретного модуля ESP32-S3 с залипшим битом в
+            ячейке 0x3FCEAFBE (теряется бит 0x20 при записи 1): страница
+            исключается из кучи и стеков задач, поэтому в рантайме данные
+            больше не повреждаются.
+            Дополнительно нужна сборка с выключенными assert: на старте
+            таблица reserved-регионов формируется на стартовом стеке,
+            который всё равно проходит через эту страницу.
+            Для исправных плат оставляйте выключенным - это минус 4 КБ RAM.
+
+endmenu

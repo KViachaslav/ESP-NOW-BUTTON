@@ -1,0 +1,279 @@
+menu "Button Node (ESP32-C3)"
+
+    config BUTTON_NODE_RECEIVER_MAC
+        string "Receiver MAC address (AA:BB:CC:DD:EE:FF)"
+        default "FF:FF:FF:FF:FF:FF"
+        help
+            MAC-адрес Wi-Fi STA интерфейса Receiver (ESP32-S3).
+            Receiver печатает свой MAC в лог при старте (строка "STA MAC: ...").
+            Broadcast (FF:FF:FF:FF:FF:FF) запрещён - прошивка откажется отправлять пакет.
+
+    config BUTTON_NODE_WIFI_CHANNEL
+        int "Wi-Fi channel (1-13)"
+        range 1 13
+        default 6
+        help
+            Канал Wi-Fi для ESP-NOW. Должен совпадать с RECEIVER_WIFI_CHANNEL.
+
+    config BUTTON_NODE_BUTTON_GPIO
+        int "Button GPIO (low = pressed)"
+        range 0 5
+        default 0
+        help
+            На ESP32-C3 из deep sleep по уровню могут будить только GPIO0..GPIO5.
+            Кнопка подключается между этим GPIO и GND, внутренняя подтяжка включена.
+
+    config BUTTON_NODE_ADC_GPIO
+        int "Battery ADC GPIO"
+        range 0 4
+        default 1
+        help
+            ESP32-C3: ADC1_CHx соответствует GPIOx (GPIO0..GPIO4).
+            Напряжение батареи подаётся через делитель (см. BUTTON_NODE_BATTERY_DIVIDER_X100).
+
+    config BUTTON_NODE_BATTERY_DIVIDER_X100
+        int "Battery divider ratio x100"
+        range 100 1000
+        default 200
+        help
+            Коэффициент деления, умноженный на 100.
+            200 = 2.00 (резисторы делителя одинаковые, R1 = R2).
+            Например, 4.2 В на батарее -> 2.1 В на ADC.
+
+    config BUTTON_NODE_DEBOUNCE_MS
+        int "Debounce time after wakeup (ms)"
+        range 5 100
+        default 25
+        help
+            Пауза после пробуждения, затем кнопка должна оставаться нажатой.
+            Если кнопка отпущена - узел сразу уходит в deep sleep без отправки.
+
+    config BUTTON_NODE_RELEASE_POLL_MS
+        int "Release polling step while the button is held (ms)"
+        range 5 200
+        default 30
+        help
+            Шаг опроса кнопки, пока её держат: узел ждёт отпускания в текущей
+            загрузке (см. BUTTON_NODE_HOLD_WAIT_MS) с таким интервалом.
+            Меньше значение - быстрее засыпание после отпускания.
+
+    config BUTTON_NODE_HOLD_WAIT_MS
+        int "Wait for button release before sleep (ms)"
+        range 100 20000
+        default 2000
+        help
+            Сколько миллисекунд ждать отпускания кнопки в текущей загрузке
+            после отправки пакета. Если кнопку отпустили - узел засыпает с
+            обычным пробуждением по нажатию (низкий уровень), и следующий
+            клик срабатывает сразу.
+            ВАЖНО: пробуждение по ВЫСОКОМУ уровню использовать нельзя -
+            ESP-IDF в этом режиме принудительно включает на пине подтяжку
+            ВНИЗ (gpio_deep_sleep_wakeup_prepare в sleep_modes.c), поэтому
+            отпускание кнопки "кнопка -> GND" во сне не даёт высокого уровня
+            и узел засыпает навсегда. См. BUTTON_NODE_HOLD_POLL_MS.
+
+    config BUTTON_NODE_HOLD_POLL_MS
+        int "Timer poll period while the button stays held (ms)"
+        range 20 2000
+        default 100
+        help
+            Если кнопку держат дольше BUTTON_NODE_HOLD_WAIT_MS, узел засыпает
+            с пробуждением ТОЛЬКО по таймеру: каждая такая загрузка проверяет
+            уровень кнопки, пакет не отправляет и снова засыпает. Как только
+            кнопка отпущена, взводится обычное пробуждение по нажатию.
+            Так удержание не даёт повторных нажатий и не может "заклинить" узел.
+
+    config BUTTON_NODE_SLEEP_GUARD_MS
+        int "Deep sleep guard timer (ms, 0 = off)"
+        range 0 3600000
+        default 300000
+        help
+            Страховочное пробуждение по таймеру вместе с обычным сном по
+            нажатию: даже если источник пробуждения по GPIO не сработает
+            (наводка, залипшая кнопка, ошибка в логике), узел всё равно
+            проснётся, проверит кнопку и снова заснёт. Пакет такое
+            пробуждение не отправляет.
+            300000 (5 мин) даёт в среднем ~0.01 мА (одно пробуждение без
+            радио ~150 мс раз в 5 мин), при этом узел не может «застрять»
+            в сне навсегда. 0 - выключить страховку.
+
+    config BUTTON_NODE_SEND_TIMEOUT_MS
+        int "esp_now_send completion timeout (ms)"
+        range 20 300
+        default 100
+
+    config BUTTON_NODE_SEND_RETRY_DELAY_MS
+        int "Delay before single TX retry (ms)"
+        range 10 100
+        default 30
+        help
+            Устарело: повторы теперь делает espnow_tx_send()
+            (BUTTON_NODE_SEND_ATTEMPTS), значение оставлено для совместимости
+            с уже собранными sdkconfig.
+
+    config BUTTON_NODE_SEND_ATTEMPTS
+        int "ESP-NOW send attempts per press"
+        range 1 5
+        default 3
+        help
+            Сколько раз отправлять один и тот же пакет, пока не придёт ACK.
+            После deep sleep радио стартует «холодным» (PHY калибруется,
+            канал переключается), и одиночный кадр иногда теряется - у узла
+            нет второго шанса, он уже через ~200 мс спит.
+            Приёмник гасит повторы по (MAC, seq) в окне
+            RECEIVER_DEDUP_WINDOW_MS (200 мс), поэтому лишних символов не будет.
+            1 - прежнее поведение (одна попытка).
+
+    config BUTTON_NODE_SEND_ATTEMPT_GAP_MS
+        int "Delay between send attempts (ms)"
+        range 5 100
+        default 20
+        help
+            Пауза между попытками отправки. Держите её меньше
+            RECEIVER_DEDUP_WINDOW_MS, чтобы приёмник считал повторы дублями.
+
+    config BUTTON_NODE_TX_SETTLE_MS
+        int "Radio settle time before first TX (ms)"
+        range 0 200
+        default 40
+        help
+            Пауза после esp_wifi_set_channel() + esp_now_add_peer() и до первой
+            отправки. Даёт PHY/каналу доготовиться после холодного старта:
+            без неё первый кадр после deep sleep теряется чаще.
+            0 - отправлять сразу (прежнее поведение).
+
+    config BUTTON_NODE_AWAKE_WATCHDOG_MS
+        int "Maximum awake time before forced deep sleep (ms)"
+        range 100 30000
+        default 500
+        help
+            Если узел не успел заснуть за это время, watchdog принудительно
+            вызывает esp_deep_sleep_start().
+            Для диагностики с выводом в USB значение нужно увеличить: узел ждёт
+            хост (BUTTON_NODE_USB_LOG_WAIT_MS) и держит бодрствование после
+            отправки (BUTTON_NODE_USB_LOG_HOLD_MS).
+
+    config BUTTON_NODE_USB_LOG_WAIT_MS
+        int "Wait for USB-Serial/JTAG host before TX (ms, 0 = off)"
+        range 0 15000
+        default 0
+        help
+            Диагностика вывода в USB: после подтверждённого нажатия узел ждёт,
+            пока хост откроет USB-Serial/JTAG порт платы, но не дольше указанного
+            времени. Нужно потому, что в deep sleep USB-периферия ESP32-C3
+            выключена, и обычное пробуждение (~200 мс) Windows заметить не успевает.
+            0 - не ждать; это штатное поведение с минимальным временем бодрствования.
+            При включении обязательно увеличьте BUTTON_NODE_AWAKE_WATCHDOG_MS.
+
+    config BUTTON_NODE_USB_LOG_HOLD_MS
+        int "Hold awake after TX to flush USB logs (ms, 0 = off)"
+        range 0 15000
+        default 0
+        help
+            Диагностика: после отправки пакета узел остаётся бодрым ещё столько
+            миллисекунд и печатает heartbeat каждые 500 мс, чтобы хост успел
+            вычитать лог из USB. 0 - сразу готовимся ко сну (штатное поведение).
+
+    config BUTTON_NODE_UART_ONLY
+        bool "UART-only test: log press, no Wi-Fi/ESP-NOW"
+        default n
+        help
+            Диагностика кнопки и вывода в UART/USB: Wi-Fi и ESP-NOW не поднимаются,
+            пакет никуда не отправляется. После подтверждённого нажатия узел
+            печатает строку "UART_PRESS seq=... battery=... mV device=..." и
+            уходит в deep sleep (при необходимости подождав хост USB и подержав
+            бодрствование - см. BUTTON_NODE_USB_LOG_WAIT_MS/HOLD_MS).
+            Используется, чтобы отделить проблемы кнопки/питания/логов от радио.
+
+    config BUTTON_NODE_UART_ONLY_KEEP_AWAKE
+        bool "UART-only: never sleep, log every press (debug)"
+        depends on BUTTON_NODE_UART_ONLY
+        default n
+        help
+            Узел не уходит в deep sleep: порт USB-Serial/JTAG (и UART0) остаётся
+            доступным постоянно, каждое подтверждённое нажатие печатается строкой
+            "UART_PRESS seq=... battery=... mV device=...".
+            Удобно для проверки кнопки и UART без гонки с переподключением USB.
+            Watchdog не взводится. Только для диагностики: узел не экономит батарею.
+
+    config BUTTON_NODE_NO_SLEEP
+        bool "Never sleep: real button presses over ESP-NOW (debug)"
+        default n
+        help
+            Диагностика тракта «кнопка -> ESP-NOW -> Receiver» без deep sleep:
+            узел остаётся бодрым, Wi-Fi/ESP-NOW подняты постоянно, порт
+            USB-Serial/JTAG доступен всё время. Каждое подтверждённое нажатие
+            отправляется на Receiver и печатается строкой
+            "ESP_NOW_PRESS seq=... battery=... mV device=... press #N -> TX OK".
+            Watchdog бодрствования не взводится, deep sleep не вызывается.
+            Одно нажатие - один пакет (после отправки узел ждёт отпускания),
+            каждые 2 с печатается heartbeat "alive: ...".
+            Только для диагностики: питание расходуется постоянно.
+
+    config BUTTON_NODE_ACCEPT_SHORT_PRESS
+        bool "Accept a press that ends while the node is still booting"
+        default y
+        help
+            Узел просыпается по низкому уровню и доходит до проверки кнопки только
+            через ~250 мс после пробуждения (ROM-загрузчик + старт приложения,
+            в логе это строка "wakeup #N" с меткой ~267 мс). Короткое нажатие
+            (0.1-0.2 с) к этому моменту уже отпущено, и узел пишет
+            "no stable press" и засыпает без отправки - нажатие теряется.
+            С включённой опцией такое нажатие всё равно отправляется: пробуждение
+            по низкому уровню GPIO и есть факт нажатия. Служебные пробуждения
+            (страховочный таймер, опрос удержания - см. BUTTON_NODE_HOLD_POLL_MS
+            и BUTTON_NODE_SLEEP_GUARD_MS) пакет не отправляют, поэтому двойных
+            срабатываний нет.
+            Выключите, если кнопка без подтяжки/экранировки и ложные пробуждения
+            от наводок недопустимы.
+
+    config BUTTON_NODE_ENABLE_LOGS
+        bool "Enable UART logs"
+        default y
+        help
+            Выключение отключает все ESP_LOG* сообщения (экономия времени и энергии).
+            UART0: TX = GPIO21, RX = GPIO20 (по умолчанию в ESP-IDF для ESP32-C3).
+
+    config BUTTON_NODE_TEST_SPAM
+        bool "Test mode: continuous fake presses (no deep sleep)"
+        default n
+        help
+            Диагностика без кнопки: узел не уходит в deep sleep, watchdog бодрствования
+            не взводится, а каждые BUTTON_NODE_TEST_SPAM_PERIOD_MS отправляется пакет
+            BUTTON_EVENT_PRESS с увеличивающимся seq - как серия нажатий.
+            Приёмник (Receiver) логирует каждое такое нажатие.
+            Прошивать только в тестовый узел: питание расходуется постоянно.
+
+    config BUTTON_NODE_TEST_SPAM_PERIOD_MS
+        int "Test mode: period between fake presses (ms)"
+        depends on BUTTON_NODE_TEST_SPAM
+        range 20 5000
+        default 500
+        help
+            Пауза между фальшивыми нажатиями.
+            20-50 мс - стресс-тест (успевает ли приёмник обрабатывать пакеты),
+            500-1000 мс - спокойный контроль в логе приёмника.
+
+    config BUTTON_NODE_TEST_COLD_TX
+        bool "Test mode: fake presses from a cold radio (no deep sleep)"
+        default n
+        help
+            Диагностика главной причины «со сном работает хуже»: перед каждым
+            фальшивым нажатием Wi-Fi/ESP-NOW заново инициализируются и гасятся
+            (espnow_tx_init/espnow_tx_deinit), то есть повторяется ровно тот
+            путь, что и после deep sleep. Узел при этом не спит, порт
+            USB-Serial/JTAG остаётся доступным, кнопка не нужна.
+            Позволяет посчитать потери: в логе узла строка COLD_TX #N -> TX OK,
+            в логе приёмника - PRESS от этого узла.
+            Прошивать только в тестовую плату.
+
+    config BUTTON_NODE_TEST_COLD_TX_PERIOD_MS
+        int "Test mode: period between cold-radio presses (ms)"
+        depends on BUTTON_NODE_TEST_COLD_TX
+        range 500 10000
+        default 2000
+        help
+            Пауза между итерациями теста. 2000 мс - спокойный контроль,
+            оценка потерь на 30 итерациях занимает минуту.
+
+endmenu

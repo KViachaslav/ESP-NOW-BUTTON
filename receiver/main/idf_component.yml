@@ -1,0 +1,7 @@
+## IDF Component Manager Manifest File
+## TinyUSB HID-клавиатура: esp_tinyusb v2 (как в examples/peripherals/usb/device/tusb_hid для IDF 5.5).
+## Версия закреплена точно: 2.4.0 собрана и проверена с этим проектом.
+dependencies:
+  idf: ">=5.0"
+  espressif/esp_tinyusb:
+    version: "2.4.0"

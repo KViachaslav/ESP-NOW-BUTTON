@@ -1,0 +1,13 @@
+# Диагностика: лог нажатия прямо по USB (USB-Serial/JTAG, вторичная консоль).
+# Узел после нажатия ждёт подключения хоста и держит бодрствование, чтобы
+# Windows успел открыть COM-порт и вычитать ESP_LOG.
+#   idf.py -B build_uartlog -D SDKCONFIG="build_uartlog/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.uartlog" build
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y
+
+# Сколько ждать подключения хоста к USB (мс) и сколько держать бодрствование после TX.
+CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=5000
+CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=2000
+
+# Watchdog должен быть больше суммы ожидания и удержания (5 с + 2 с + запас).
+CONFIG_BUTTON_NODE_AWAKE_WATCHDOG_MS=9000

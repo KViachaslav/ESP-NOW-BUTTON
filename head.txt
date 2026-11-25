@@ -1,0 +1,39 @@
+﻿22:11:53.849  I (187) wifi_init: WiFi IRAM OP enabled
+22:11:53.851  I (187) wifi_init: WiFi RX IRAM OP enabled
+22:11:53.855  I (187) phy_init: phy_version 1235,8bd8c6fc,Apr 13 2026,18:46:20
+22:11:53.857  I (225) wifi:mode : sta (8c:fd:49:54:e2:f4)
+22:11:53.858  I (225) wifi:enable tsf
+22:11:53.861  I (227) wifi:Set ps type: 0, coexist: 0
+22:11:53.863  
+22:11:53.864  I (228) ESPNOW: espnow [version: 2.0] init
+22:11:53.867  I (269) espnow_tx: ESP-NOW ready, receiver=90:da:72:4a:17:4c, channel=6
+22:11:53.872  I (271) power: battery: raw=720 pin=524 mV -> 1048 mV
+22:11:53.876  W (318) espnow_tx: esp_now_send status: FAIL (no ACK from receiver)
+22:11:53.900  W (370) espnow_tx: ACK only on attempt 2/3 (first frames were lost)
+22:11:53.904  I (370) button_node: COLD_TX #1 seq=1 init=95 ms first_send=197 ms attempts=2 -> TX OK (ok=1 fail=0)
+22:11:53.907  I (371) ESPNOW: espnow [version: 2.0] deinit
+22:11:53.909  I (372) wifi:flush txq
+22:11:53.913  I (373) wifi:stop sw txq
+22:11:53.915  I (373) wifi:lmac stop hw txq
+22:11:53.919  I (374) wifi:Deinit lldesc rx mblock:10
+22:11:55.906  I (2376) pp: pp rom version: 9387209
+22:11:55.907  I (2377) net80211: net80211 rom version: 9387209
+22:11:55.909  I (2378) wifi:wifi driver task: 3fca4324, prio:23, stack:6656, core=0
+22:11:55.913  I (2382) wifi:wifi firmware version: c6dceae
+22:11:55.915  I (2382) wifi:wifi certification version: v7.0
+22:11:55.920  I (2382) wifi:config NVS flash: enabled
+22:11:55.922  I (2382) wifi:config nano formatting: disabled
+22:11:55.926  I (2383) wifi:Init data frame dynamic rx buffer num: 32
+22:11:55.928  I (2383) wifi:Init static rx mgmt buffer num: 5
+22:11:55.930  I (2383) wifi:Init management short buffer num: 32
+22:11:55.934  I (2383) wifi:Init dynamic tx buffer num: 32
+22:11:55.935  I (2383) wifi:Init static tx FG buffer num: 2
+22:11:55.938  I (2383) wifi:Init static rx buffer size: 1600
+22:11:55.942  I (2384) wifi:Init static rx buffer num: 10
+22:11:55.949  I (2384) wifi:Init dynamic rx buffer num: 32
+22:11:55.951  I (2385) wifi_init: rx ba win: 6
+22:11:55.953  I (2385) wifi_init: accept mbox: 6
+22:11:55.955  I (2385) wifi_init: tcpip mbox: 32
+22:11:55.956  I (2385) wifi_init: udp mbox: 6
+22:11:55.958  I (2385) wifi_init: tcp mbox: 6
+22:11:55.961  I (2385) wifi_init: tcp tx win: 5760

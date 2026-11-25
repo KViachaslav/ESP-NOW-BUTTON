@@ -1,0 +1,12 @@
+# Базовая линия для сравнения: ТО ЖЕ самое тестовое «холодное» радио, но с
+# прежним поведением отправки (одна попытка, без прогрева).
+#   idf.py -B build_coldtx1 -D SDKCONFIG="build_coldtx1/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.coldtx1" build
+# Нужна, чтобы цифрами показать, сколько первых кадров теряется без повторов.
+CONFIG_BUTTON_NODE_TEST_COLD_TX=y
+CONFIG_BUTTON_NODE_TEST_COLD_TX_PERIOD_MS=2000
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y
+
+# Прежнее поведение: одна попытка, радио не ждём.
+CONFIG_BUTTON_NODE_TX_SETTLE_MS=0
+CONFIG_BUTTON_NODE_SEND_ATTEMPTS=1

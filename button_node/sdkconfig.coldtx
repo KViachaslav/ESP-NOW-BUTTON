@@ -1,0 +1,20 @@
+# Тест «холодного» радио на C3 (deep sleep не используется):
+#   idf.py -B build_coldtx -D SDKCONFIG="build_coldtx/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.coldtx" build
+# Каждые 2 с узел поднимает Wi-Fi/ESP-NOW с нуля, отправляет фальшивое нажатие
+# и гасит радио - ровно как при нажатии после deep sleep. Позволяет измерить,
+# сколько первых кадров теряется (в логе "ACK only on attempt N/M").
+CONFIG_BUTTON_NODE_TEST_COLD_TX=y
+CONFIG_BUTTON_NODE_TEST_COLD_TX_PERIOD_MS=2000
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y
+
+# Диагностика: весь вывод (включая паники) - в USB-Serial/JTAG, т.к. UART0
+# на этой плате не подключён. Узел в этом режиме не спит, порт не пропадает.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# Исправление: ждём готовности STA, даём радио прогреться, до 3 попыток.
+CONFIG_BUTTON_NODE_TX_SETTLE_MS=40
+CONFIG_BUTTON_NODE_SEND_ATTEMPTS=3
+CONFIG_BUTTON_NODE_SEND_ATTEMPT_GAP_MS=20

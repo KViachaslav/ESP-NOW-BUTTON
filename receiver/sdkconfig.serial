@@ -1,0 +1,15 @@
+# Сборка без HID: консоль на нативном USB (USB-Serial/JTAG).
+# Применяется поверх sdkconfig.defaults:
+#   idf.py -B build_serial -D SDKCONFIG="build_serial/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.serial" build
+# Логи и команды (LIST/STATUS/RESET/HELP) идут по тому же USB-кабелю,
+# что и питание, отдельный USB-UART адаптер не нужен.
+CONFIG_RECEIVER_ENABLE_HID=n
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# Обход дефекта SRAM конкретной платы (README, раздел 12): без этих двух
+# настроек образ на ней не стартует.
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
+CONFIG_RECEIVER_RESERVE_FAULTY_SRAM_PAGE=y

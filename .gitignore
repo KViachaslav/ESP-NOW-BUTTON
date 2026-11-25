@@ -1,0 +1,44 @@
+# ESP-IDF build artefacts
+build/
+build_*/
+*.bin
+*.elf
+*.map
+sdkconfig
+sdkconfig.old
+sdkconfig.ci
+flasher_args.json
+flash_args
+flash_project_args
+project_description.json
+project_elf_src_*.c
+ldgen_libraries
+compile_commands.json
+dependencies.lock
+managed_components/
+size.json
+
+# Сгенерировано IDF / CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+build.ninja
+.ninja_deps
+.ninja_log
+*.ninja
+
+# Логи сборки и монитора
+*.log
+*.pcap
+
+# Редакторы / IDE
+.vscode/
+.devcontainer/
+.cache/
+.clangd
+compile_flags.txt
+*.code-workspace
+
+# Прочее
+.DS_Store
+Thumbs.db

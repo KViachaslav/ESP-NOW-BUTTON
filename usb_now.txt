@@ -1,0 +1,6 @@
+﻿"FriendlyName","InstanceId"
+"USB JTAG/serial debug unit","USB\VID_303A&PID_1001&MI_02\7&1B9775C8&1&0002"
+"Клавиатура HID","HID\VID_303A&PID_4004\7&182CDEE7&0&0000"
+"Составное USB устройство","USB\VID_303A&PID_1001\8C:FD:49:54:E2:F4"
+"USB-устройство ввода","USB\VID_303A&PID_4004\0001"
+"Устройство с последовательным интерфейсом USB (COM9)","USB\VID_303A&PID_1001&MI_00\7&1B9775C8&1&0000"

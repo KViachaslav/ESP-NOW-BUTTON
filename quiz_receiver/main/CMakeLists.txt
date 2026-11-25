@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "espnow_rx.c"
+        "quiz.c"
+        "quiz_io.c"
+        "wire.c"
+    INCLUDE_DIRS
+        "."
+        "${CMAKE_CURRENT_LIST_DIR}/../../shared"
+    PRIV_REQUIRES
+        esp_driver_gpio
+        esp_event
+        esp_netif
+        esp_timer
+        esp_wifi
+        nvs_flash
+)
+

@@ -1,0 +1,9 @@
+# Тестовый режим C3: непрерывные фальшивые нажатия (deep sleep отключён).
+# Применяется поверх sdkconfig.defaults:
+#   idf.py -B build_spam -D SDKCONFIG="build_spam/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.spam" build
+# Узел раз в 500 мс отправляет BUTTON_EVENT_PRESS с растущим seq,
+# Receiver логирует каждое нажатие. Прошивать только в тестовую плату.
+CONFIG_BUTTON_NODE_TEST_SPAM=y
+CONFIG_BUTTON_NODE_TEST_SPAM_PERIOD_MS=500
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y

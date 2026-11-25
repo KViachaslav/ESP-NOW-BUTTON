@@ -1,0 +1,110 @@
+menu "Quiz Receiver (ESP32-C3)"
+
+    config QUIZ_WIFI_CHANNEL
+        int "Wi-Fi channel (1-13)"
+        range 1 13
+        default 6
+        help
+            Канал Wi-Fi для ESP-NOW. Должен совпадать с
+            BUTTON_NODE_WIFI_CHANNEL у кнопок (по умолчанию тоже 6).
+
+    config QUIZ_STA_MAC_OVERRIDE
+        string "Receiver STA MAC override (empty = chip MAC)"
+        default ""
+        help
+            MAC-адрес, которым приёмник представится в Wi-Fi STA.
+            Нужен, чтобы НЕ перепрошивать кнопки: впишите здесь MAC, который уже
+            прописан в них (CONFIG_BUTTON_NODE_RECEIVER_MAC), и кнопки будут
+            отправлять пакеты на этот C3 так же, как отправляли на S3.
+            Формат: AA:BB:CC:DD:EE:FF. Пустая строка - использовать MAC чипа
+            (он печатается в лог при старте; его надо прописать в кнопках).
+            Внимание: не включайте старый и новый приёмник одновременно с одним
+            и тем же MAC.
+
+    config QUIZ_PLAYER_MACS
+        string "Player MACs P1..P4 (comma separated, empty = learn mode)"
+        default ""
+        help
+            MAC-адреса кнопок игроков по порядку P1,P2,P3,P4, через запятую:
+              "AA:BB:CC:DD:EE:FF,11:22:33:44:55:66"
+            Пустая строка = режим обучения: первое нажатие с неизвестного MAC
+            получает первый свободный номер, а MAC печатается в лог, чтобы его
+            можно было вписать сюда и сохранить нумерацию после перезагрузки.
+
+    config QUIZ_ACCEPT_UNKNOWN_MACS
+        bool "Learn unknown MACs at runtime (RAM only)"
+        default y
+        help
+            Разрешить назначать игроков «на лету»: нажатие с MAC, которого нет в
+            QUIZ_PLAYER_MACS, получает свободный слот P1..P4 (только в RAM).
+            Выключите, чтобы приёмник реагировал строго на MAC из списка.
+
+    config QUIZ_DEDUP_MS
+        int "Ignore the same packet (same seq) from one player within (ms)"
+        range 100 5000
+        default 2000
+        help
+            Узел повторяет отправку при отсутствии ACK, при этом seq не меняется.
+            Пакет с тем же seq от того же игрока в пределах этого окна считается
+            повтором и игнорируется.
+
+    config QUIZ_AUTO_REARM_MS
+        int "Auto start next round after winner (ms, 0 = manual only)"
+        range 0 60000
+        default 0
+        help
+            0 - новый раунд начинает только кнопка/команда сброса.
+            Иначе раунд перезаряжается автоматически через указанное время
+            после победы.
+
+    config QUIZ_LED_P1_GPIO
+        int "LED for player P1 (-1 = none)"
+        range -1 21
+        default 4
+
+    config QUIZ_LED_P2_GPIO
+        int "LED for player P2 (-1 = none)"
+        range -1 21
+        default 5
+
+    config QUIZ_LED_P3_GPIO
+        int "LED for player P3 (-1 = none)"
+        range -1 21
+        default 6
+
+    config QUIZ_LED_P4_GPIO
+        int "LED for player P4 (-1 = none)"
+        range -1 21
+        default 7
+        help
+            Светодиоды игроков (активный уровень 1): после победы горит только
+            LED победителя, при старте нового раунда все гаснут.
+            GPIO18/GPIO19 заняты USB, GPIO11..GPIO17 - flash.
+
+    config QUIZ_BUZZER_GPIO
+        int "Buzzer GPIO (-1 = none, active high)"
+        range -1 21
+        default 10
+        help
+            Активная пищалка (или светодиод): победитель - длинный сигнал,
+            новый раунд - двойной короткий, ошибка - длинный низкий.
+
+    config QUIZ_BUZZER_MS
+        int "Winner beep duration (ms)"
+        range 20 1000
+        default 120
+
+    config QUIZ_RESET_GPIO
+        int "New round button GPIO (-1 = none, low = pressed)"
+        range -1 21
+        default 3
+        help
+            Кнопка между этим GPIO и GND (внутренняя подтяжка вверх).
+            Нажатие начинает новый раунд. Дублируется командой R в консоли.
+
+    config QUIZ_RESET_DEBOUNCE_MS
+        int "Reset button debounce (ms)"
+        range 5 200
+        default 30
+
+endmenu
