@@ -17,6 +17,10 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=n
 CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=0
 CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=2000
+# Замеряется «сброс -> пакет», то есть путь после deep sleep, поэтому окно
+# light sleep отключено: иначе нажатия в пределах 10 минут обслуживались бы из
+# light sleep (без загрузки) и метки были бы другими.
+CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS=0
 # Больше суммы ожидания и удержания (0 + 2 с + запас): watchdog не должен
 # оборвать удержание раньше времени.
 CONFIG_BUTTON_NODE_AWAKE_WATCHDOG_MS=5000

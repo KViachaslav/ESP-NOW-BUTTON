@@ -1,6 +1,6 @@
 /**
  * @file power.h
- * @brief Питание, батарея (ADC), RTC-счётчик и deep sleep для Button Node.
+ * @brief Питание, батарея (ADC), RTC-счётчик, light sleep и deep sleep для Button Node.
  */
 
 #pragma once
@@ -108,6 +108,45 @@ double power_awake_time_ms(void);
  * быть настроен (power_set_wakeup_mode).
  */
 void power_arm_watchdog(uint32_t timeout_ms);
+
+/**
+ * @brief Снять watchdog бодрствования.
+ *
+ * Нужно перед light sleep: esp_timer «догоняет» время, пока ядро спало, и
+ * просроченный watchdog сработал бы сразу после пробуждения, отправив узел в
+ * deep sleep вне расписания.
+ */
+void power_disarm_watchdog(void);
+
+/**
+ * @brief Уснуть в light sleep: пробуждение по кнопке и/или по таймеру.
+ *
+ * Light sleep (в отличие от deep sleep) не перезагружает чип: после
+ * esp_light_sleep_start() управление возвращается в то же место, RAM и
+ * состояние периферии сохраняются, esp_timer остаётся корректным.
+ *
+ * Перед вызовом радио должно быть погашено: ESP-IDF требует выключить Wi-Fi
+ * (esp_wifi_stop) до входа в light/deep sleep, иначе сон отклоняется
+ * (ESP_ERR_SLEEP_REJECT). См. espnow_tx_deinit().
+ *
+ * Сон всегда взводится на таймер (не дольше @p max_ms), а при
+ * @p wake_on_button - ещё и на НИЗКИЙ уровень GPIO кнопки
+ * (gpio_wakeup_enable + esp_sleep_enable_gpio_wakeup). Не путать с
+ * esp_deep_sleep_enable_gpio_wakeup() из power_set_wakeup_mode() - это
+ * разные API для разных режимов сна.
+ *
+ * Если GPIO-пробуждение недоступно, сон разбивается на порции по
+ * CONFIG_BUTTON_NODE_LIGHT_SLEEP_POLL_MS: после каждой порции вызывающий код
+ * должен проверить button_is_pressed().
+ *
+ * @param max_ms         Максимальная длительность сна, мс (0 трактуется как 1).
+ * @param wake_on_button true - просыпаться по нажатию (низкий уровень GPIO).
+ *
+ * @return ESP_OK - проснулись (причина: esp_sleep_get_wakeup_cause());
+ *         иначе - light sleep не удался (ESP_ERR_SLEEP_REJECT и т.п.),
+ *         вызывающему коду следует уходить в deep sleep.
+ */
+esp_err_t power_light_sleep_ms(uint32_t max_ms, bool wake_on_button);
 
 /** Уйти в deep sleep (функция не возвращается). */
 void power_deep_sleep(void) __attribute__((noreturn));

@@ -1,6 +1,8 @@
 set(sources
     "main.c"
     "espnow_rx.c"
+    "arbiter.c"
+    "arbiter_core.c"
     "registry.c"
     "nvs_store.c"
 )

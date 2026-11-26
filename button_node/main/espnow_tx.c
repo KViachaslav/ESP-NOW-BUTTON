@@ -3,7 +3,8 @@
  * @brief ESP-NOW отправка пакетов на фиксированный MAC Receiver.
  *
  * Реализация рассчитана на "проснулся -> отправил -> уснул": каждый старт
- * (в том числе после deep sleep) заново поднимает Wi-Fi в режиме STA.
+ * (в том числе после deep sleep или light sleep - радио перед сном гасится)
+ * заново поднимает Wi-Fi в режиме STA.
  */
 
 #include "espnow_tx.h"
@@ -17,6 +18,8 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_now.h"
+#include "esp_random.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -43,6 +46,55 @@ static bool s_sta_handler_registered;
 
 /** Сколько попыток реально сделала последняя отправка (для лога). */
 static int s_last_attempts;
+
+/**
+ * Опорный момент нажатия, мкс от старта прошивки (0 - старт прошивки).
+ *
+ * Узел просыпается из deep sleep ИЗ-ЗА нажатия, поэтому по умолчанию опорная
+ * точка - 0: старт прошивки практически совпадает с нажатием. Приёмник считает
+ * t_press = t_arrival - press_age_ms и выбирает самое раннее нажатие.
+ */
+static int64_t s_press_us;
+
+/** Поле press_age_ms для текущего момента: (сейчас - нажатие), мс. */
+static uint16_t press_age_ms_now(void)
+{
+    const int64_t age_us = esp_timer_get_time() - s_press_us;
+
+    if (age_us <= 0) {
+        return 0;
+    }
+    const int64_t age_ms = age_us / 1000;
+    return (age_ms > (int64_t)UINT16_MAX) ? (uint16_t)UINT16_MAX : (uint16_t)age_ms;
+}
+
+uint16_t espnow_tx_press_age_ms(void)
+{
+    return press_age_ms_now();
+}
+
+void espnow_tx_set_press_reference(int64_t press_us)
+{
+    s_press_us = (press_us > 0) ? press_us : 0;
+}
+
+/**
+ * @brief Пауза перед очередной попыткой отправки, мс.
+ *
+ * К базовой паузе добавляется случайный разброс: десять кнопок, нажатых
+ * одновременно, иначе повторяют кадры синхронно и снова бьются в коллизию.
+ * Разброс должен оставаться в пределах RECEIVER_ARBITRATION_WINDOW_MS, чтобы
+ * приёмник успел учесть повторы до выбора победителя.
+ */
+static uint32_t attempt_gap_ms(void)
+{
+    uint32_t gap_ms = CONFIG_BUTTON_NODE_SEND_ATTEMPT_GAP_MS;
+
+#if CONFIG_BUTTON_NODE_SEND_ATTEMPT_JITTER_MS > 0
+    gap_ms += esp_random() % ((uint32_t)CONFIG_BUTTON_NODE_SEND_ATTEMPT_JITTER_MS + 1u);
+#endif
+    return gap_ms;
+}
 
 /**
  * @brief Обработчик событий Wi-Fi: отмечает готовность интерфейса STA.
@@ -228,6 +280,10 @@ static esp_err_t tx_once(const button_packet_t *packet, uint32_t timeout_ms)
 
 esp_err_t espnow_tx_send(const button_packet_t *packet, uint32_t timeout_ms)
 {
+    if (packet == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
     if (!s_peer_ready) {
         s_last_attempts = 0;
         return ESP_ERR_INVALID_STATE;
@@ -235,21 +291,30 @@ esp_err_t espnow_tx_send(const button_packet_t *packet, uint32_t timeout_ms)
 
     /* После deep sleep радио «холодное», поэтому одиночная отправка иногда
      * теряется. Шлём один и тот же пакет до CONFIG_BUTTON_NODE_SEND_ATTEMPTS раз:
-     * Receiver гасит повторы по (MAC, seq), лишних символов не будет. */
+     * Receiver гасит повторы по (MAC, seq), лишних символов не будет.
+     *
+     * press_age_ms пересчитывается ПЕРЕД КАЖДОЙ попыткой: приёмник
+     * восстанавливает время нажатия как t_arrival - press_age_ms, поэтому
+     * поздний повтор не выглядит «более поздним нажатием» и не портит порядок. */
     esp_err_t last_err = ESP_FAIL;
 
     for (int attempt = 1; attempt <= CONFIG_BUTTON_NODE_SEND_ATTEMPTS; attempt++) {
         if (attempt > 1) {
-            vTaskDelay(pdMS_TO_TICKS(CONFIG_BUTTON_NODE_SEND_ATTEMPT_GAP_MS));
+            vTaskDelay(pdMS_TO_TICKS(attempt_gap_ms()));
         }
 
-        last_err = tx_once(packet, timeout_ms);
+        button_packet_t frame = *packet;
+        frame.press_age_ms = press_age_ms_now();
+        button_packet_seal(&frame);
+
+        last_err = tx_once(&frame, timeout_ms);
         s_last_attempts = attempt;
 
         if (last_err == ESP_OK) {
             if (attempt > 1) {
-                ESP_LOGW(TAG, "ACK only on attempt %d/%d (first frames were lost)",
-                         attempt, CONFIG_BUTTON_NODE_SEND_ATTEMPTS);
+                ESP_LOGW(TAG, "ACK only on attempt %d/%d (first frames were lost, press_age=%u ms)",
+                         attempt, CONFIG_BUTTON_NODE_SEND_ATTEMPTS,
+                         (unsigned)frame.press_age_ms);
             }
             return ESP_OK;
         }

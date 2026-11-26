@@ -295,11 +295,79 @@ void power_arm_watchdog(uint32_t timeout_ms)
     ESP_LOGD(TAG, "awake watchdog armed for %u ms", (unsigned)timeout_ms);
 }
 
-void power_deep_sleep(void)
+void power_disarm_watchdog(void)
 {
     if (s_watchdog != NULL) {
         esp_timer_stop(s_watchdog);
     }
+}
+
+esp_err_t power_light_sleep_ms(uint32_t max_ms, bool wake_on_button)
+{
+    if (max_ms == 0) {
+        max_ms = 1;
+    }
+
+    /* Источники пробуждения задаём с нуля: в регистрах сна мог остаться прошлый
+     * набор (GPIO от deep sleep, страховочный таймер, прежний light sleep). */
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+
+    bool gpio_armed = false;
+    bool poll_instead = false;
+    if (wake_on_button) {
+        /* Кнопка уже настроена как вход с подтяжкой (button_init), нажатие -
+         * низкий уровень. gpio_wakeup_enable() + esp_sleep_enable_gpio_wakeup()
+         * включают пробуждение именно из LIGHT sleep (для deep sleep в этом
+         * проекте используется esp_deep_sleep_enable_gpio_wakeup). */
+        esp_err_t err = gpio_wakeup_enable(BUTTON_GPIO, GPIO_INTR_LOW_LEVEL);
+        if (err == ESP_OK) {
+            err = esp_sleep_enable_gpio_wakeup();
+        }
+        if (err == ESP_OK) {
+            gpio_armed = true;
+        } else {
+            /* Страховка: если GPIO-пробуждение недоступно, спим короткими
+             * порциями и проверяем уровень кнопки после каждой (вызывающий код
+             * смотрит button_is_pressed() после возврата). */
+            poll_instead = true;
+            ESP_LOGW(TAG, "GPIO light-sleep wakeup unavailable (%s), polling every %d ms",
+                     esp_err_to_name(err), (int)CONFIG_BUTTON_NODE_LIGHT_SLEEP_POLL_MS);
+        }
+    } else {
+        /* Кнопку держат: пробуждение по низкому уровню дало бы мгновенный
+         * выход из сна, поэтому просыпаемся только по таймеру. */
+        gpio_wakeup_disable(BUTTON_GPIO);
+    }
+
+    uint32_t sleep_ms = max_ms;
+    if (poll_instead && sleep_ms > (uint32_t)CONFIG_BUTTON_NODE_LIGHT_SLEEP_POLL_MS) {
+        sleep_ms = (uint32_t)CONFIG_BUTTON_NODE_LIGHT_SLEEP_POLL_MS;
+    }
+
+    esp_err_t err = esp_sleep_enable_timer_wakeup((uint64_t)sleep_ms * 1000ULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_sleep_enable_timer_wakeup(%u ms) failed: %s", (unsigned)sleep_ms,
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    err = esp_light_sleep_start();
+    if (err != ESP_OK) {
+        /* Сон может быть отклонён, если остался активный PM-lock (например,
+         * Wi-Fi не погашен) - тогда вызывающий код уходит в deep sleep. */
+        ESP_LOGE(TAG, "esp_light_sleep_start(%u ms) failed: %s", (unsigned)sleep_ms,
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGD(TAG, "light sleep %u ms -> cause=%d, gpio_armed=%d", (unsigned)sleep_ms,
+             (int)esp_sleep_get_wakeup_cause(), (int)gpio_armed);
+    return ESP_OK;
+}
+
+void power_deep_sleep(void)
+{
+    power_disarm_watchdog();
 
     ESP_LOGI(TAG, "deep sleep now (awake %.1f ms)", power_awake_time_ms());
     /* Дать UART-логу уйти в линию до отключения питания. */

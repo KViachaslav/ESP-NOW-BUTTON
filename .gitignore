@@ -42,3 +42,6 @@ compile_flags.txt
 # Прочее
 .DS_Store
 Thumbs.db
+
+# Host-тесты (tools/test_arbiter_core.c -> gcc -> .exe)
+*.exe

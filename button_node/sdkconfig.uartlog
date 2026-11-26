@@ -18,5 +18,9 @@ CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=5000
 CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=2000
 
+# Окно light sleep выключено: в нём USB-периферия C3 выключается, порт
+# переоткрывается и лог нажатия теряется - диагностике нужен предсказуемый вывод.
+CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS=0
+
 # Watchdog должен быть больше суммы ожидания и удержания (5 с + 2 с + запас).
 CONFIG_BUTTON_NODE_AWAKE_WATCHDOG_MS=9000

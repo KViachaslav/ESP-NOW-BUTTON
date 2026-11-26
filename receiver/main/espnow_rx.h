@@ -14,10 +14,18 @@
 /**
  * @brief Callback валидного пакета (вызывается из контекста Wi-Fi задачи).
  *
- * @param src      MAC отправителя.
- * @param packet   Проверенный пакет (magic/version/crc уже проверены).
+ * Обработчик обязан быть неблокирующим: всё, что дольше пары микросекунд
+ * (NVS, логи на 115200, мьютексы с ожиданием), задерживает приём следующих
+ * кадров и портит порядок одновременных нажатий.
+ *
+ * @param src     MAC отправителя.
+ * @param packet  Проверенный пакет (magic/version/crc уже проверены).
+ * @param rssi    Уровень сигнала кадра, дБм.
+ * @param rx_us   Время приёма кадра (esp_timer_get_time, снятое первым действием
+ *                callback-а - до любой обработки и логирования).
  */
-typedef void (*espnow_rx_cb_t)(const uint8_t src[6], const button_packet_t *packet);
+typedef void (*espnow_rx_cb_t)(const uint8_t src[6], const button_packet_t *packet, int8_t rssi,
+                               int64_t rx_us);
 
 /**
  * @brief Поднять Wi-Fi (STA) и ESP-NOW, начать приём.

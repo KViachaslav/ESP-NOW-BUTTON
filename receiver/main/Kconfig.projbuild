@@ -7,7 +7,7 @@ menu "Button Receiver (ESP32-S3)"
             При выключении: TinyUSB не устанавливается, нажатия только пишутся в лог
             ("button ... -> key 'q'"), а символы на ПК не печатаются.
             Это диагностическая сборка: USB (GPIO19/20) освобождается для консоли
-            USB-Serial/JTAG, поэтому логи и команды (LIST/STATUS/RESET/HELP) видны
+            USB-Serial/JTAG, поэтому логи и команды (LIST/STATUS/RESET/NEXT/HELP) видны
             по тому же USB-кабелю, без отдельного USB-UART адаптера.
             Готовый набор настроек - sdkconfig.serial (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y).
             Для рабочего устройства опцию нужно вернуть в y.
@@ -24,8 +24,47 @@ menu "Button Receiver (ESP32-S3)"
         range 50 1000
         default 200
         help
-            Пакет с тем же device_id и тем же seq, пришедший в этом окне
-            после предыдущего, считается повтором и игнорируется.
+            Пакет с тем же MAC и тем же seq, пришедший в этом окне после
+            предыдущего, считается повтором отправки и игнорируется. Таблица
+            повторов ведётся ПО КАЖДОМУ устройству (раньше был один общий слот,
+            из-за чего повторы десяти кнопок вытесняли друг друга).
+
+    config RECEIVER_ARBITRATION_WINDOW_MS
+        int "Press ordering window (ms, 0 = order by arrival)"
+        range 0 300
+        default 80
+        help
+            Окно сбора близких нажатий. Первый принятый пакет открывает окно,
+            все нажатия внутри него упорядочиваются по времени нажатия
+            (t_arrival - press_age_ms из пакета), а не по порядку прилёта.
+            Печатается самое раннее нажатие.
+
+            Размер окна должен быть не меньше максимальной задержки повтора
+            отправки у кнопки: (BUTTON_NODE_SEND_ATTEMPTS - 1) *
+            (BUTTON_NODE_SEND_ATTEMPT_GAP_MS + BUTTON_NODE_SEND_ATTEMPT_JITTER_MS)
+            + ~10 мс. При настройках по умолчанию (3 попытки, 20 + 10 мс) это
+            ~70 мс, поэтому default 80.
+            0 - не ждать: печатать в порядке прилёта (прежнее поведение,
+            минимальная задержка, но при одновременных нажатиях порядок
+            случайный).
+
+    config RECEIVER_FIRST_WINS
+        bool "Quiz mode: type only the first press of a round"
+        default n
+        help
+            Включено: после выбора победителя приёмник закрывает раунд и
+            игнорирует остальные нажатия, пока не будет начат новый раунд
+            (команда NEXT в консоли или RECEIVER_ROUND_AUTO_ARM_MS).
+            Выключено: печатаются все нажатия окна в порядке нажатий.
+
+    config RECEIVER_ROUND_AUTO_ARM_MS
+        int "Quiz mode: auto-start next round after a winner (ms, 0 = manual)"
+        range 0 10000
+        default 0
+        help
+            Через сколько миллисекунд после победителя автоматически начинать
+            новый раунд (только при RECEIVER_FIRST_WINS). 0 - новый раунд
+            начинает команда NEXT (удобно, когда ведущий управляет вручную).
 
     config RECEIVER_HID_PRESS_MS
         int "HID key hold time (ms)"
@@ -39,7 +78,7 @@ menu "Button Receiver (ESP32-S3)"
         default y
         help
             UART0 (GPIO43 - TX, GPIO44 - RX), 115200 8N1.
-            Через этот же UART принимается команда RESET.
+            Через этот же UART принимаются команды LIST/STATUS/NEXT/RESET/HELP.
 
     config RECEIVER_RESERVE_FAULTY_SRAM_PAGE
         bool "Reserve SRAM page with a defective cell (broken board workaround)"

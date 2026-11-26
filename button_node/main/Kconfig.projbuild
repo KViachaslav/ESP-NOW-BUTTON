@@ -97,6 +97,38 @@ menu "Button Node (ESP32-C3)"
             радио ~150 мс раз в 5 мин), при этом узел не может «застрять»
             в сне навсегда. 0 - выключить страховку.
 
+    config BUTTON_NODE_LIGHT_SLEEP_MS
+        int "Light-sleep session after a press before deep sleep (ms, 0 = off)"
+        range 0 3600000
+        default 600000
+        help
+            После отправки пакета узел не засыпает сразу, а остаётся в light sleep
+            столько миллисекунд (600000 = 10 минут). Следующие нажатия в этом
+            окне обрабатываются БЕЗ перезагрузки: ROM-загрузчик и старт
+            приложения (~150-250 мс) не выполняются, сохраняются seq в RTC-памяти,
+            калибровка ADC и esp_timer. Поэтому «нажатие -> символ» короче, а
+            press_age_ms точнее: он отсчитывается от реального пробуждения, а не
+            от старта прошивки (важно для арбитража близких нажатий).
+            Окно перезапускается каждым нажатием (тайм-аут по последнему);
+            по истечении окна узел уходит в deep sleep как раньше.
+            Перед light sleep Wi-Fi/ESP-NOW гасятся (требование ESP-IDF:
+            esp_wifi_stop до сна), при нажатии поднимаются заново (~150 мс).
+            Цена: ток light sleep (сотни мкА) вместо deep sleep (~десятки мкА).
+            Не применяется в диагностических режимах: NO_SLEEP/SPAM/COLD_TX не спят,
+            а UART_ONLY не поднимает радио и требует постоянный USB-порт.
+            0 - прежнее поведение: deep sleep сразу после отправки.
+
+    config BUTTON_NODE_LIGHT_SLEEP_POLL_MS
+        int "Light-sleep polling chunk if GPIO wakeup is unavailable (ms)"
+        range 10 500
+        default 50
+        help
+            Страховка на случай, если пробуждение из light sleep по GPIO
+            недоступно (gpio_wakeup_enable/esp_sleep_enable_gpio_wakeup вернули
+            ошибку): сон разбивается на порции по столько мс, после каждой узел
+            проверяет уровень кнопки. Меньше значение - быстрее реакция на
+            нажатие, больше - экономичнее.
+
     config BUTTON_NODE_SEND_TIMEOUT_MS
         int "esp_now_send completion timeout (ms)"
         range 20 300
@@ -131,6 +163,19 @@ menu "Button Node (ESP32-C3)"
         help
             Пауза между попытками отправки. Держите её меньше
             RECEIVER_DEDUP_WINDOW_MS, чтобы приёмник считал повторы дублями.
+            Должна укладываться в окно арбитража приёмника
+            (RECEIVER_ARBITRATION_WINDOW_MS) вместе с разбросом ниже.
+
+    config BUTTON_NODE_SEND_ATTEMPT_JITTER_MS
+        int "Random jitter added to delay between attempts (ms, 0 = off)"
+        range 0 50
+        default 10
+        help
+            Случайная добавка 0..N мс к паузе между попытками. Десять кнопок,
+            нажатых одновременно, иначе повторяют кадры синхронно и снова
+            попадают в коллизию. Разброс не должен выводить повторы за пределы
+            RECEIVER_ARBITRATION_WINDOW_MS, иначе приёмник уже выбрал
+            победителя и опоздавший кадр будет проигнорирован.
 
     config BUTTON_NODE_TX_SETTLE_MS
         int "Radio settle time before first TX (ms)"

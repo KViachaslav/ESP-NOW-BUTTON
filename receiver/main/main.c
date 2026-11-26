@@ -27,6 +27,7 @@
 #if CONFIG_RECEIVER_ENABLE_HID
 #include "hid_keyboard.h"
 #endif
+#include "arbiter.h"
 #include "nvs_store.h"
 #include "registry.h"
 
@@ -45,45 +46,41 @@ static const char *TAG = "receiver";
 /** Максимальная длина строки UART-команды. */
 #define CONSOLE_LINE_MAX 32
 
-/** Сколько сохраняется информация о последнем пакете (для подавления повторов). */
-typedef struct {
-    bool valid;
-    uint8_t mac[6];
-    uint16_t seq;
-    int64_t at_us;
-} last_packet_t;
-
-static last_packet_t s_last;
-
 /**
- * @brief Обработка валидного пакета нажатия (контекст Wi-Fi задачи).
+ * @brief Обработка кандидата раунда (вызывается из задачи арбитража).
+ *
+ * Здесь уже можно работать с NVS (реестр) и очередью HID: это не контекст
+ * Wi-Fi задачи, приём ESP-NOW не блокируется.
+ *
+ * @param candidate Кандидат с восстановленным временем нажатия.
+ * @param winner    true, если это самое раннее нажатие раунда.
  */
-static void handle_button_press(const uint8_t src[6], const button_packet_t *packet)
+static void handle_candidate(const arb_core_candidate_t *candidate, bool winner)
 {
-    const int64_t now_us = esp_timer_get_time();
-
-    /* Кнопка отправляет пакет до 3 раз (повтор при отсутствии ACK) - гасим дубли. */
-    if (s_last.valid && memcmp(s_last.mac, src, sizeof(s_last.mac)) == 0 &&
-        s_last.seq == packet->seq &&
-        (now_us - s_last.at_us) < (int64_t)CONFIG_RECEIVER_DEDUP_WINDOW_MS * 1000) {
-        ESP_LOGI(TAG, "duplicate seq=%u from " MACSTR " ignored", (unsigned)packet->seq,
-                 MAC2STR(src));
-        return;
-    }
-
-    s_last.valid = true;
-    memcpy(s_last.mac, src, sizeof(s_last.mac));
-    s_last.seq = packet->seq;
-    s_last.at_us = now_us;
-
     bool newly_assigned = false;
-    uint8_t keycode = registry_get_or_assign(src, &newly_assigned);
+    uint8_t keycode = registry_get_or_assign(candidate->mac, &newly_assigned);
+
     if (keycode == REGISTRY_NO_KEY) {
+        ESP_LOGW(TAG, "registry is full: " MACSTR " gets no key, press dropped",
+                 MAC2STR(candidate->mac));
         return;
     }
     if (newly_assigned) {
-        ESP_LOGI(TAG, "new node " MACSTR " -> key '%c' (battery %u mV)", MAC2STR(src),
-                 registry_key_char(keycode), (unsigned)packet->battery_mv);
+        ESP_LOGI(TAG, "new node " MACSTR " -> key '%c' (battery %u mV)", MAC2STR(candidate->mac),
+                 registry_key_char(keycode), (unsigned)candidate->battery_mv);
+    }
+
+    /* В режиме викторины печатается только победитель раунда. */
+#if CONFIG_RECEIVER_FIRST_WINS
+    const bool type_key = winner;
+#else
+    const bool type_key = true;
+#endif
+
+    if (!type_key) {
+        ESP_LOGI(TAG, "node " MACSTR " (key '%c') pressed later - ignored, quiz round is closed",
+                 MAC2STR(candidate->mac), registry_key_char(keycode));
+        return;
     }
 
 #if CONFIG_RECEIVER_ENABLE_HID
@@ -93,9 +90,14 @@ static void handle_button_press(const uint8_t src[6], const button_packet_t *pac
                  esp_err_to_name(err));
     }
 #else
-    ESP_LOGI(TAG, "press: node " MACSTR " -> key '%c' (HID disabled, log only)", MAC2STR(src),
-             registry_key_char(keycode));
+    ESP_LOGI(TAG, "press: node " MACSTR " -> key '%c' (HID disabled, log only)",
+             MAC2STR(candidate->mac), registry_key_char(keycode));
 #endif
+
+    ESP_LOGI(TAG, "%s: node " MACSTR " -> key '%c' (pressed %lld ms before its frame arrived, rssi=%d)",
+             winner ? "winner" : "in order", MAC2STR(candidate->mac), registry_key_char(keycode),
+             (long long)((candidate->arrival_us - candidate->press_us) / 1000),
+             (int)candidate->rssi);
 }
 
 /**
@@ -138,6 +140,7 @@ static void console_print_status(void)
     ESP_LOGI(TAG, "devices      : %u/%u", (unsigned)registry_count(), NVS_STORE_MAX_DEVICES);
     ESP_LOGI(TAG, "uptime       : %lu s", (unsigned long)(esp_timer_get_time() / 1000000));
     ESP_LOGI(TAG, "free heap    : %lu bytes", (unsigned long)esp_get_free_heap_size());
+    arbiter_print_status();
 }
 
 static void console_print_help(void)
@@ -145,7 +148,8 @@ static void console_print_help(void)
     ESP_LOGI(TAG, "Console commands (UART0 or USB-Serial/JTAG, 115200 8N1):");
     ESP_LOGI(TAG, "  RESET  - clear device->key registry in NVS and reboot");
     ESP_LOGI(TAG, "  LIST   - show registered devices and assigned keys");
-    ESP_LOGI(TAG, "  STATUS - show MAC, channel, USB state, uptime");
+    ESP_LOGI(TAG, "  STATUS - show MAC, channel, USB state, arbitration state, uptime");
+    ESP_LOGI(TAG, "  NEXT   - start a new press-ordering round (quiz mode)");
     ESP_LOGI(TAG, "  HELP   - this text");
 }
 
@@ -173,6 +177,9 @@ static void console_handle_line(const char *line)
         console_print_list();
     } else if (strcmp(command, "STATUS") == 0) {
         console_print_status();
+    } else if (strcmp(command, "NEXT") == 0) {
+        /* Новый раунд: в режиме RECEIVER_FIRST_WINS снова принимаем нажатия. */
+        arbiter_arm("console NEXT");
     } else if (strcmp(command, "HELP") == 0 || strcmp(command, "?") == 0) {
         console_print_help();
     } else {
@@ -237,7 +244,15 @@ void app_main(void)
     }
 #endif
 
-    err = espnow_rx_start(CONFIG_RECEIVER_WIFI_CHANNEL, handle_button_press);
+    /* Арбитраж: окно сбора и выбор самого раннего нажатия среди близких.
+     * Инициализируется до ESP-NOW, потому что callback приёма пишет в него. */
+    err = arbiter_init(handle_candidate);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "arbiter init failed: %s, receiver halted", esp_err_to_name(err));
+        return;
+    }
+
+    err = espnow_rx_start(CONFIG_RECEIVER_WIFI_CHANNEL, arbiter_on_press);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ESP-NOW init failed: %s, receiver halted", esp_err_to_name(err));
         return;
@@ -251,9 +266,11 @@ void app_main(void)
     console_print_help();
 
 #if CONFIG_RECEIVER_ENABLE_HID
-    ESP_LOGI(TAG, "ready: press a button, its key will be typed over USB");
+    ESP_LOGI(TAG, "ready: press a button, its key will be typed over USB (ordering window %d ms)",
+             CONFIG_RECEIVER_ARBITRATION_WINDOW_MS);
 #else
-    ESP_LOGI(TAG, "ready (no HID): press a button, the press is only logged");
+    ESP_LOGI(TAG, "ready (no HID): press a button, the press is only logged (ordering window %d ms)",
+             CONFIG_RECEIVER_ARBITRATION_WINDOW_MS);
 #endif
 }
 

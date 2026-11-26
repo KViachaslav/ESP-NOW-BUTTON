@@ -16,6 +16,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_now.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 
 static const char *TAG = "espnow_rx";
@@ -32,6 +33,11 @@ static uint32_t s_invalid_packets;
  */
 static void espnow_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int data_len)
 {
+    /* Время приёма - ПЕРВОЕ действие: логирование кадра (115200 -> ~8 мс на
+     * строку) и проверка CRC не должны сдвигать метку, по которой приёмник
+     * упорядочивает одновременные нажатия. */
+    const int64_t rx_us = esp_timer_get_time();
+
     if (info == NULL || info->src_addr == NULL || data == NULL) {
         return;
     }
@@ -64,11 +70,14 @@ static void espnow_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data,
     }
 
     const int8_t rssi = (info->rx_ctrl != NULL) ? info->rx_ctrl->rssi : 0;
-    ESP_LOGI(TAG, "PRESS from " MACSTR " seq=%u battery=%u mV rssi=%d dBm",
-             MAC2STR(info->src_addr), (unsigned)packet.seq, (unsigned)packet.battery_mv, rssi);
+    /* Уровень LOGD, а не LOGI: строка в UART на 115200 занимает ~8 мс и
+     * откладывает приём следующих кадров (порядок одновременных нажатий). */
+    ESP_LOGD(TAG, "PRESS from " MACSTR " seq=%u battery=%u mV age=%u ms rssi=%d dBm",
+             MAC2STR(info->src_addr), (unsigned)packet.seq, (unsigned)packet.battery_mv,
+             (unsigned)packet.press_age_ms, rssi);
 
     if (s_callback != NULL) {
-        s_callback(info->src_addr, &packet);
+        s_callback(info->src_addr, &packet, rssi, rx_us);
     }
 }
 

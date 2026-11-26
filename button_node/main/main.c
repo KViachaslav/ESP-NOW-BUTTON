@@ -7,7 +7,12 @@
  *   2. Антидребезг 25 мс + контроль стабильного уровня (если отпущена - сразу спать).
  *   3. Чтение батареи (ADC1), инкремент seq в RTC-памяти.
  *   4. Отправка ESP-NOW пакета на фиксированный MAC Receiver (до 3 попыток).
- *   5. Возврат в deep sleep; watchdog 500 мс страхует от "зависания" в бодрствовании.
+ *   5. Light sleep на CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS (по умолчанию 10 минут):
+ *      следующие нажатия в этом окне просыпают узел БЕЗ перезагрузки и
+ *      отправляются без ROM-загрузчика/старта приложения. Каждое нажатие
+ *      перезапускает окно.
+ *   6. По истечении окна - deep sleep; watchdog 500 мс страхует от "зависания"
+ *      в бодрствовании (на время light sleep он снимается).
  *
  * Сон всегда взводится по НИЗКОМУ уровню кнопки (нажатие). Пробуждение по
  * ВЫСОКОМУ уровню (отпускание) не используется: ESP-IDF в этом режиме сам
@@ -186,6 +191,195 @@ static bool button_probe_pressed(void)
     return s_button_probe == 1;
 }
 
+#if CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS > 0
+/**
+ * @brief Дождаться отпускания кнопки, но не дольше @p timeout_ms.
+ *
+ * @return true - кнопку так и держат; false - отпущена (или не была нажата).
+ */
+static bool wait_button_release(uint32_t timeout_ms)
+{
+    if (!button_is_pressed()) {
+        return false;
+    }
+
+    const int64_t start_us = esp_timer_get_time();
+    while (button_is_pressed()) {
+        if ((esp_timer_get_time() - start_us) / 1000 >= (int64_t)timeout_ms) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(CONFIG_BUTTON_NODE_RELEASE_POLL_MS));
+    }
+    return false;
+}
+
+/**
+ * @brief Отправить нажатие, обнаруженное уже в light sleep.
+ *
+ * Перед сном радио гасится (требование ESP-IDF), поэтому каждая отправка в
+ * сессии заново поднимает Wi-Fi/ESP-NOW (~150 мс). Зато ROM-загрузчик и старт
+ * приложения не выполняются: именно это и экономит основное время.
+ */
+static void light_sleep_press(void)
+{
+    /* Проверка кнопки (антидребезг 25 мс + 5 выборок) идёт в фоне параллельно с
+     * подъёмом радио - как и при первом нажатии после deep sleep: это ~40 мс
+     * разницы в задержке «нажатие -> символ». */
+    button_probe_start();
+
+    esp_err_t err = espnow_tx_init();
+    const bool press = button_probe_pressed();
+
+    if (err != ESP_OK) {
+        /* Не смогли поднять радио - пакет не уйдёт; узел продолжит сессию,
+         * а watchdog бодрствования (взведён вызывающим кодом) не даст
+         * застрять, если что-то зависнет. */
+        ESP_LOGE(TAG, "ESP-NOW init in light sleep failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    if (!press) {
+        /* Проснулись по помехе: пакет не отправляем, на следующей итерации
+         * радио будет погашено перед свет-сном. */
+        ESP_LOGI(TAG, "light-sleep wake without stable press (noise), no packet");
+        return;
+    }
+
+    const uint16_t battery_mv = power_battery_mv();
+    const uint16_t seq = power_next_seq();
+
+    button_packet_t packet = {0};
+    ESP_ERROR_CHECK(esp_read_mac(packet.device_id, ESP_MAC_WIFI_STA));
+    packet.event = (uint8_t)BUTTON_EVENT_PRESS;
+    packet.seq = seq;
+    packet.battery_mv = battery_mv;
+    button_packet_seal(&packet);
+
+    err = espnow_tx_send(&packet, CONFIG_BUTTON_NODE_SEND_TIMEOUT_MS);
+
+    ESP_LOGI(TAG,
+             "light-sleep press seq=%u battery=%u mV -> TX %s after %d attempt(s), "
+             "press_age=%u ms",
+             (unsigned)packet.seq, (unsigned)packet.battery_mv,
+             err == ESP_OK ? "OK" : "FAILED", espnow_tx_last_attempts(),
+             (unsigned)espnow_tx_press_age_ms());
+
+    /* Диагностика: дать хосту вычитать лог из USB (0 - сразу к сну). */
+    hold_awake_for_usb();
+}
+
+/**
+ * @brief Остаться в light sleep на CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS после нажатия.
+ *
+ * Смысл: следующие нажатия в этом окне обрабатываются БЕЗ перезагрузки —
+ * ROM-загрузчик и старт приложения (~150–250 мс) не выполняются, состояние
+ * (seq в RTC-памяти, калибровка ADC, esp_timer) сохраняется, а время нажатия
+ * (press_age_ms) отсчитывается от реального пробуждения, а не от старта
+ * прошивки. Каждое нажатие перезапускает окно (тайм-аут по последнему);
+ * по истечении окна узел уходит в deep sleep как раньше.
+ *
+ * Сон взводится на НИЗКИЙ уровень GPIO кнопки, поэтому в момент засыпания
+ * кнопку нельзя держать — ждём отпускания (как prepare_wakeup_before_sleep).
+ *
+ * Функция не возвращается.
+ */
+static void light_sleep_session(void) __attribute__((noreturn));
+
+static void light_sleep_session(void)
+{
+    const int64_t window_us = (int64_t)CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS * 1000;
+    int64_t deadline_us = esp_timer_get_time() + window_us;
+
+    /* Watchdog бодрствования здесь не нужен: сессия длится минуты, а esp_timer
+     * «догоняет» время, пока ядро спало, поэтому таймер выстрелил бы сразу
+     * после пробуждения. Взводим его только на время отправки пакета. */
+    power_disarm_watchdog();
+
+#if CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS >= 1000
+    ESP_LOGI(TAG, "light sleep session: %d s (next press wakes without reboot)",
+             (int)(CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS / 1000));
+#else
+    ESP_LOGI(TAG, "light sleep session: %d ms (next press wakes without reboot)",
+             (int)CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS);
+#endif
+
+    /* true - кнопку держат (после отправки или после служебного пробуждения):
+     * будить по низкому уровню нельзя, спим по таймеру порциями. */
+    bool held = false;
+
+    for (;;) {
+        /* Перед light sleep радио нужно погасить (esp_wifi_stop), поэтому
+         * каждая отправка в сессии поднимает Wi-Fi/ESP-NOW заново. */
+        espnow_tx_deinit();
+        power_disarm_watchdog();
+
+        if (!held) {
+            /* Отпускание ждём не дольше HOLD_WAIT_MS, как при засыпании
+             * после первого нажатия. */
+            held = wait_button_release(CONFIG_BUTTON_NODE_HOLD_WAIT_MS);
+        } else if (!button_is_pressed()) {
+            held = false;
+            ESP_LOGI(TAG, "button released, wakeup armed for press again");
+        }
+
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us >= deadline_us) {
+            break;
+        }
+
+        const int64_t remaining_ms = (deadline_us - now_us) / 1000;
+        uint32_t sleep_ms = (remaining_ms > 0) ? (uint32_t)remaining_ms : 1u;
+
+        if (held) {
+            /* Кнопку держат: пакет уже отправлен, новых не шлём; просыпаемся
+             * по таймеру и проверяем отпускание. */
+            if (sleep_ms > (uint32_t)CONFIG_BUTTON_NODE_HOLD_POLL_MS) {
+                sleep_ms = (uint32_t)CONFIG_BUTTON_NODE_HOLD_POLL_MS;
+            }
+            ESP_LOGD(TAG, "light sleep %u ms (button held, no packet)", (unsigned)sleep_ms);
+            if (power_light_sleep_ms(sleep_ms, false) != ESP_OK) {
+                ESP_LOGW(TAG, "light sleep failed, falling back to deep sleep");
+                break;
+            }
+            continue;
+        }
+
+        ESP_LOGD(TAG, "light sleep up to %u ms (wake on press)", (unsigned)sleep_ms);
+        if (power_light_sleep_ms(sleep_ms, true) != ESP_OK) {
+            ESP_LOGW(TAG, "light sleep failed, falling back to deep sleep");
+            break;
+        }
+
+        if (!button_is_pressed()) {
+            continue; /* по таймеру: либо сессия кончилась, либо порция опроса */
+        }
+
+        /* Низкий уровень на GPIO после light sleep — это нажатие. Момент
+         * пробуждения и есть момент нажатия (задержка GPIO-пробуждения ~1 мс),
+         * поэтому press_age_ms получается точным — приёмнику это и нужно. */
+        const int64_t press_us = esp_timer_get_time();
+
+        espnow_tx_set_press_reference(press_us);
+        power_arm_watchdog(CONFIG_BUTTON_NODE_AWAKE_WATCHDOG_MS);
+        light_sleep_press();
+
+        /* Окно отсчитывается от последнего нажатия. */
+        deadline_us = esp_timer_get_time() + window_us;
+    }
+
+#if CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS >= 1000
+    ESP_LOGI(TAG, "light sleep session over (%d s), deep sleep",
+             (int)(CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS / 1000));
+#else
+    ESP_LOGI(TAG, "light sleep session over (%d ms), deep sleep",
+             (int)CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS);
+#endif
+    espnow_tx_deinit();
+    prepare_wakeup_before_sleep();
+    power_deep_sleep();
+}
+#endif /* CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS > 0 */
+
 /**
  * @brief Нажатие -> ESP-NOW пакет -> deep sleep. Функция не возвращается.
  *
@@ -255,10 +449,18 @@ static void press_and_sleep(bool armed_for_press, bool by_gpio)
     /* Диагностика: подержать бодрствование, чтобы хост успел вычитать лог из USB. */
     hold_awake_for_usb();
 
+#if CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS > 0
+    /* 4. Не засыпаем сразу: остаёмся в light sleep на
+     *    CONFIG_BUTTON_NODE_LIGHT_SLEEP_MS, чтобы следующие нажатия в этом
+     *    окне отправлялись без перезагрузки. По истечении окна функция сама
+     *    гасит радио и уходит в deep sleep (не возвращается). */
+    light_sleep_session();
+#else
     /* 4. Гасим радио и уходим в сон. */
     espnow_tx_deinit();
     prepare_wakeup_before_sleep();
     power_deep_sleep();
+#endif
 }
 #endif /* !CONFIG_BUTTON_NODE_UART_ONLY && !CONFIG_BUTTON_NODE_NO_SLEEP */
 
@@ -359,6 +561,10 @@ static void espnow_press_loop(void)
         if (button_wait_stable_press(CONFIG_BUTTON_NODE_DEBOUNCE_MS)) {
             presses++;
 
+            /* Узел не спит, поэтому press_age_ms надо отсчитывать от момента
+             * обнаружения нажатия, а не от старта прошивки. */
+            espnow_tx_set_press_reference(esp_timer_get_time());
+
             button_packet_t packet = {0};
             memcpy(packet.device_id, mac, sizeof(packet.device_id));
             packet.event = (uint8_t)BUTTON_EVENT_PRESS;
@@ -429,6 +635,8 @@ static void test_spam_loop(void)
 
     uint32_t count = 0;
     while (true) {
+        espnow_tx_set_press_reference(esp_timer_get_time());
+
         button_packet_t packet = {0};
         memcpy(packet.device_id, mac, sizeof(packet.device_id));
         packet.event = (uint8_t)BUTTON_EVENT_PRESS;
@@ -476,6 +684,8 @@ static void test_cold_tx_loop(void)
         count++;
 
         const int64_t t0_us = esp_timer_get_time();
+        /* Фальшивое «нажатие» - прямо сейчас: опорная точка для press_age_ms. */
+        espnow_tx_set_press_reference(t0_us);
         esp_err_t err = espnow_tx_init();
         const int64_t init_ms = (esp_timer_get_time() - t0_us) / 1000;
 
@@ -547,10 +757,14 @@ void app_main(void)
     s_boot_us = esp_timer_get_time();
 
     /* Состояние прошлого сна: на что был взведён wakeup.
-     * Читаем до power_init_wakeup(), который перезапишет его на «по нажатию». */
+     * Читаем до power_init_wakeup(), который перезапишет его на «по нажатию».
+     * В режиме NO_SLEEP эти флаги не используются (сна нет) - не читаем их,
+     * чтобы не получить -Wunused-variable. */
+#if !CONFIG_BUTTON_NODE_NO_SLEEP
     const bool wakeup_armed_for_press = power_wakeup_armed_for_press();
     const bool wakeup_is_hold_poll = power_wakeup_armed_for_hold_poll();
     const bool wakeup_by_gpio = power_wakeup_cause_is_gpio();
+#endif
 
     /* Watchdog: если что-то пойдёт не так, узел всё равно уснёт через 500 мс.
      * В тестовом режиме спама deep sleep не предполагается, поэтому watchdog не нужен. */
