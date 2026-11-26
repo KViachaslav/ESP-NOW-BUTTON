@@ -35,6 +35,13 @@
 static const char *TAG = "button_node";
 
 /**
+ * @brief Момент старта приложения, мкс с последнего сброса.
+ *
+ * Используется в отчёте «total awake» в логе нажатия; выставляется в app_main.
+ */
+static int64_t s_boot_us;
+
+/**
  * @brief Дождаться отпускания кнопки и взвести пробуждение по нажатию.
  *
  * Раньше при удержании узел засыпал с пробуждением по ВЫСОКОМУ уровню
@@ -129,6 +136,131 @@ static void hold_awake_for_usb(void)
 static void wait_usb_host(void) {}
 static void hold_awake_for_usb(void) {}
 #endif
+
+/* ------------------------------------------------------------------------- */
+/* Проверка нажатия параллельно с подъёмом Wi-Fi (production)                */
+/* ------------------------------------------------------------------------- */
+
+#if !CONFIG_BUTTON_NODE_UART_ONLY && !CONFIG_BUTTON_NODE_NO_SLEEP
+/** Результат фоновой проверки кнопки: 0 - идёт, 1 - нажата, 2 - не нажата. */
+static volatile int s_button_probe;
+
+/**
+ * @brief Задача проверки кнопки: антидребезг и контроль стабильного уровня.
+ */
+static void button_probe_task(void *arg)
+{
+    (void)arg;
+    s_button_probe = button_wait_stable_press(CONFIG_BUTTON_NODE_DEBOUNCE_MS) ? 1 : 2;
+    vTaskDelete(NULL);
+}
+
+/**
+ * @brief Запустить проверку кнопки в отдельной задаче.
+ *
+ * Антидребезг занимает CONFIG_BUTTON_NODE_DEBOUNCE_MS + 5 x 2 мс, а подъём
+ * Wi-Fi/ESP-NOW - около 150 мс. Пока проверка идёт в фоне, узел уже поднимает
+ * радио, поэтому эти ~35 мс больше не добавляются к задержке «нажатие -> символ».
+ */
+static void button_probe_start(void)
+{
+    s_button_probe = 0;
+    if (xTaskCreate(button_probe_task, "btn_probe", 3072, NULL, 5, NULL) != pdPASS) {
+        /* Не хватило памяти на задачу - проверяем кнопку в текущей задаче. */
+        ESP_LOGW(TAG, "btn_probe task not created, checking the button in place");
+        s_button_probe = button_wait_stable_press(CONFIG_BUTTON_NODE_DEBOUNCE_MS) ? 1 : 2;
+    }
+}
+
+/**
+ * @brief Дождаться результата фоновой проверки (обычно он уже готов).
+ */
+static bool button_probe_pressed(void)
+{
+    const int64_t start_us = esp_timer_get_time();
+    const int64_t limit_ms = CONFIG_BUTTON_NODE_DEBOUNCE_MS + 100;
+
+    while (s_button_probe == 0 && (esp_timer_get_time() - start_us) / 1000 < limit_ms) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    return s_button_probe == 1;
+}
+
+/**
+ * @brief Нажатие -> ESP-NOW пакет -> deep sleep. Функция не возвращается.
+ *
+ * Порядок работ выбран по критерию «нажатие -> символ»: проверка кнопки и
+ * чтение батареи идут параллельно с подъёмом радио, поэтому пакет уходит
+ * примерно на 35 мс раньше, чем при последовательном варианте.
+ *
+ * @param armed_for_press прошлый сон был взведён на нажатие (см. ACCEPT_SHORT_PRESS)
+ * @param by_gpio         причина текущего пробуждения - GPIO (низкий уровень)
+ */
+static void press_and_sleep(bool armed_for_press, bool by_gpio)
+{
+    /* 1. Кнопка проверяется в фоне, батарея и seq читаются здесь же. */
+    button_probe_start();
+    const uint16_t battery_mv = power_battery_mv();
+    const uint16_t seq = power_next_seq();
+
+    /* 2. Радио поднимается, пока идёт антидребезг. */
+    esp_err_t err = espnow_tx_init();
+    bool press = button_probe_pressed();
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ESP-NOW init failed: %s", esp_err_to_name(err));
+        prepare_wakeup_before_sleep();
+        power_deep_sleep();
+    }
+
+#if CONFIG_BUTTON_NODE_ACCEPT_SHORT_PRESS
+    /* Нажатие 0.1-0.2 с заканчивается раньше, чем грузится прошивка (~250 мс):
+     * кнопка уже отпущена, но пробуждение по НИЗКОМУ уровню GPIO - это и есть
+     * факт нажатия. Служебные пробуждения (опрос удержания, страховочный
+     * таймер) обработаны выше и сюда не попадают. */
+    if (!press && armed_for_press && by_gpio) {
+        ESP_LOGW(TAG, "short press: button released during boot, sending anyway");
+        press = true;
+    }
+#endif
+
+    if (!press) {
+        ESP_LOGI(TAG, "no stable press, back to deep sleep");
+        espnow_tx_deinit();
+        prepare_wakeup_before_sleep();
+        power_deep_sleep();
+    }
+
+    /* Диагностика: без хоста на USB печатать некуда - ждём подключения (0 - не ждать). */
+    wait_usb_host();
+
+    button_packet_t packet = {0};
+    ESP_ERROR_CHECK(esp_read_mac(packet.device_id, ESP_MAC_WIFI_STA));
+    packet.event = (uint8_t)BUTTON_EVENT_PRESS;
+    packet.seq = seq;
+    packet.battery_mv = battery_mv;
+    button_packet_seal(&packet);
+
+    ESP_LOGI(TAG, "TX seq=%u battery=%u mV device=" MACSTR,
+             (unsigned)packet.seq, (unsigned)packet.battery_mv, MAC2STR(packet.device_id));
+
+    /* Повторы (до CONFIG_BUTTON_NODE_SEND_ATTEMPTS) делает espnow_tx_send():
+     * после deep sleep радио «холодное», одиночный кадр иногда теряется. */
+    err = espnow_tx_send(&packet, CONFIG_BUTTON_NODE_SEND_TIMEOUT_MS);
+
+    ESP_LOGI(TAG, "TX %s after %d attempt(s), total awake %.1f ms",
+             err == ESP_OK ? "OK" : "FAILED", espnow_tx_last_attempts(),
+             (double)(esp_timer_get_time() - s_boot_us) / 1000.0);
+
+    /* Диагностика: подержать бодрствование, чтобы хост успел вычитать лог из USB. */
+    hold_awake_for_usb();
+
+    /* 4. Гасим радио и уходим в сон. */
+    espnow_tx_deinit();
+    prepare_wakeup_before_sleep();
+    power_deep_sleep();
+}
+#endif /* !CONFIG_BUTTON_NODE_UART_ONLY && !CONFIG_BUTTON_NODE_NO_SLEEP */
 
 #if (CONFIG_BUTTON_NODE_UART_ONLY && CONFIG_BUTTON_NODE_UART_ONLY_KEEP_AWAKE) || \
     CONFIG_BUTTON_NODE_NO_SLEEP
@@ -412,8 +544,7 @@ void app_main(void)
     esp_log_level_set("*", ESP_LOG_NONE);
 #endif
 
-    const int64_t boot_us = esp_timer_get_time();
-    (void)boot_us;
+    s_boot_us = esp_timer_get_time();
 
     /* Состояние прошлого сна: на что был взведён wakeup.
      * Читаем до power_init_wakeup(), который перезапишет его на «по нажатию». */
@@ -461,8 +592,12 @@ void app_main(void)
         power_deep_sleep();
     }
 
-    /* 1. Антидребезг: кнопка должна быть стабильно нажата.
-     * В режиме NO_SLEEP проверка не нужна: узел и так остаётся бодрым и ждёт нажатия. */
+#if !CONFIG_BUTTON_NODE_UART_ONLY
+    /* 1-4. Нажатие -> пакет -> сон. Функция не возвращается: проверка кнопки
+     * идёт параллельно с подъёмом Wi-Fi (минимальная задержка до символа). */
+    press_and_sleep(wakeup_armed_for_press, wakeup_by_gpio);
+#else
+    /* 1. Антидребезг: кнопка должна быть стабильно нажата. */
     bool press = button_wait_stable_press(CONFIG_BUTTON_NODE_DEBOUNCE_MS);
 
 #if CONFIG_BUTTON_NODE_ACCEPT_SHORT_PRESS
@@ -481,6 +616,7 @@ void app_main(void)
         prepare_wakeup_before_sleep();
         power_deep_sleep();
     }
+#endif /* !CONFIG_BUTTON_NODE_UART_ONLY */
 #endif
 
     /* Диагностика: без хоста на USB печатать некуда - ждём подключения (0 = не ждать). */
@@ -499,7 +635,7 @@ void app_main(void)
 
     ESP_LOGI(TAG, "UART_PRESS seq=%u battery=%u mV device=" MACSTR " awake=%.1f ms",
              (unsigned)uart_seq, (unsigned)uart_battery_mv, MAC2STR(uart_mac),
-             (double)(esp_timer_get_time() - boot_us) / 1000.0);
+             (double)(esp_timer_get_time() - s_boot_us) / 1000.0);
 
     hold_awake_for_usb();
     prepare_wakeup_before_sleep();
@@ -511,42 +647,4 @@ void app_main(void)
     /* Диагностика тракта «кнопка -> ESP-NOW -> Receiver» без deep sleep. */
     espnow_press_loop(); /* не возвращается */
 #endif
-
-    /* 2. Батарея и номер пакета. */
-    const uint16_t battery_mv = power_battery_mv();
-    const uint16_t seq = power_next_seq();
-
-    /* 3. ESP-NOW. */
-    esp_err_t err = espnow_tx_init();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "ESP-NOW init failed: %s", esp_err_to_name(err));
-        prepare_wakeup_before_sleep();
-        power_deep_sleep();
-    }
-
-    button_packet_t packet = {0};
-    ESP_ERROR_CHECK(esp_read_mac(packet.device_id, ESP_MAC_WIFI_STA));
-    packet.event = (uint8_t)BUTTON_EVENT_PRESS;
-    packet.seq = seq;
-    packet.battery_mv = battery_mv;
-    button_packet_seal(&packet);
-
-    ESP_LOGI(TAG, "TX seq=%u battery=%u mV device=" MACSTR,
-             (unsigned)packet.seq, (unsigned)packet.battery_mv, MAC2STR(packet.device_id));
-
-    /* Повторы (до CONFIG_BUTTON_NODE_SEND_ATTEMPTS) делает espnow_tx_send():
-     * после deep sleep радио «холодное», одиночный кадр иногда теряется. */
-    err = espnow_tx_send(&packet, CONFIG_BUTTON_NODE_SEND_TIMEOUT_MS);
-
-    const double awake_ms = (double)(esp_timer_get_time() - boot_us) / 1000.0;
-    ESP_LOGI(TAG, "TX %s after %d attempt(s), total awake %.1f ms",
-             err == ESP_OK ? "OK" : "FAILED", espnow_tx_last_attempts(), awake_ms);
-
-    /* Диагностика: подержать бодрствование, чтобы хост успел вычитать лог из USB. */
-    hold_awake_for_usb();
-
-    /* 4. Гасим радио и уходим в сон. */
-    espnow_tx_deinit();
-    prepare_wakeup_before_sleep();
-    power_deep_sleep();
 }

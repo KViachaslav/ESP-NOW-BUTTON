@@ -8,6 +8,12 @@ CONFIG_BUTTON_NODE_TEST_COLD_TX=y
 CONFIG_BUTTON_NODE_TEST_COLD_TX_PERIOD_MS=2000
 CONFIG_BUTTON_NODE_ENABLE_LOGS=y
 
+# ROM-загрузчик печатает "waiting for download" и версию чипа - для диагностики
+# это полезно, в production-профиле эти строки выключены (sdkconfig.defaults).
+CONFIG_BOOT_ROM_LOG_ALWAYS_OFF=n
+CONFIG_BOOT_ROM_LOG_ALWAYS_ON=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
 # Диагностика: весь вывод (включая паники) - в USB-Serial/JTAG, т.к. UART0
 # на этой плате не подключён. Узел в этом режиме не спит, порт не пропадает.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=n

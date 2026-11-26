@@ -5,6 +5,15 @@
 #          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.uartlog" build
 CONFIG_BUTTON_NODE_ENABLE_LOGS=y
 
+# Диагностическая сборка печатает в UART0 (GPIO21) и дублирует лог в
+# USB-Serial/JTAG, поэтому возвращаем ROM/bootloader-логи и вторичную консоль,
+# которые в production выключены (см. sdkconfig.defaults).
+CONFIG_BOOT_ROM_LOG_ALWAYS_OFF=n
+CONFIG_BOOT_ROM_LOG_ALWAYS_ON=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=n
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+
 # Сколько ждать подключения хоста к USB (мс) и сколько держать бодрствование после TX.
 CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=5000
 CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=2000

@@ -8,6 +8,14 @@
 CONFIG_BUTTON_NODE_NO_SLEEP=y
 CONFIG_BUTTON_NODE_ENABLE_LOGS=y
 
+# Диагностике нужны логи: возвращаем ROM/bootloader-логи и вторичную консоль
+# USB-Serial/JTAG, которые production-профиль выключает (см. sdkconfig.defaults).
+CONFIG_BOOT_ROM_LOG_ALWAYS_OFF=n
+CONFIG_BOOT_ROM_LOG_ALWAYS_ON=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=n
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+
 # Ожидание хоста USB и удержание бодрствования не нужны: порт не пропадает,
 # watchdog в этом режиме не взводится вообще.
 CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=0

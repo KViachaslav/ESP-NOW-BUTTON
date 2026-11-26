@@ -1,0 +1,22 @@
+# Профиль для замера задержки «нажатие -> пакет».
+#
+# Настройки загрузки как у production (ROM/bootloader-логи выключены, проверка
+# SHA-256 образа при выходе из deep sleep пропущена), но:
+#   * логи приложения ВКЛЮЧЕНЫ - по ним читается время первой строки (это
+#     «сброс -> app_main») и метки шагов «нажатие -> пакет»;
+#   * НЕТ ожидания USB-хоста перед отправкой (оно бы исказило метки), но есть
+#     удержание после TX - иначе окно ~250 мс и хост не успевает открыть порт.
+#
+# Сборка:
+#   idf.py -B build_timing -D SDKCONFIG="build_timing/sdkconfig" `
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.timing" build
+# Прошивка:
+#   idf.py -B build_timing -p COMx flash
+CONFIG_BUTTON_NODE_ENABLE_LOGS=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=n
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+CONFIG_BUTTON_NODE_USB_LOG_WAIT_MS=0
+CONFIG_BUTTON_NODE_USB_LOG_HOLD_MS=2000
+# Больше суммы ожидания и удержания (0 + 2 с + запас): watchdog не должен
+# оборвать удержание раньше времени.
+CONFIG_BUTTON_NODE_AWAKE_WATCHDOG_MS=5000

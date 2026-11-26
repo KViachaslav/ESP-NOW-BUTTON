@@ -229,8 +229,14 @@ menu "Button Node (ESP32-C3)"
 
     config BUTTON_NODE_ENABLE_LOGS
         bool "Enable UART logs"
-        default y
+        default n
         help
+            Логи выключены по умолчанию: печать в UART на 115200 занимает
+            ~87 мкс на байт, и строка лога на пути «нажатие -> пакет» стоит
+            несколько миллисекунд. Вместе с ROM/bootloader-логами это
+            ~50-80 мс задержки до символа, поэтому в production их нет.
+            Для диагностики включите опцию (или соберите с sdkconfig.uartlog /
+            sdkconfig.timing) - там логи остаются.
             Выключение отключает все ESP_LOG* сообщения (экономия времени и энергии).
             UART0: TX = GPIO21, RX = GPIO20 (по умолчанию в ESP-IDF для ESP32-C3).
 

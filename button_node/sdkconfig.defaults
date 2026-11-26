@@ -23,8 +23,22 @@ CONFIG_BUTTON_NODE_WIFI_CHANNEL=6
 # 1 кГц тиков - точные короткие задержки антидребезга.
 CONFIG_FREERTOS_HZ=1000
 
-# Меньше сообщений загрузчика -> меньше времени бодрствования.
-CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+# ---------------------------------------------------------------------------
+# Минимальная задержка «нажатие -> пакет»
+# ---------------------------------------------------------------------------
+# ROM-загрузчик печатает приветствие на каждой загрузке (в том числе после
+# deep sleep) на 115200 - это десятки байт прямо в путь нажатия.
+CONFIG_BOOT_ROM_LOG_ALWAYS_OFF=y
+# Лог второй ступени загрузчика тоже не нужен.
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+# Проверка SHA-256 образа при выходе из deep sleep пропускается (~15-40 мс на
+# 828 КБ; при подаче питания образ по-прежнему проверяется).
+CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=y
+# Логи приложения выключены (Button Node -> Enable UART logs = n).
+CONFIG_BUTTON_NODE_ENABLE_LOGS=n
+# Вторичная консоль USB-Serial/JTAG дублирует каждую строку в USB - не нужна.
+# (Это choice: снимать =n бесполезно, нужно выбрать NONE.)
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 
 # Данные калибровки PHY хранятся в NVS: Wi-Fi стартует заметно быстрее после deep sleep.
 CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y
